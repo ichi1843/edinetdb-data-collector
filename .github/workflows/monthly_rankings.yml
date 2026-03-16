@@ -1,0 +1,46 @@
+name: Monthly Rankings & Master
+
+# 毎月1日に実行:
+#   1. companies マスター更新（1req・差分検出）
+#   2. rankings 全19指標（19req）
+#   3. industries detail 全33slug（33req）
+# 合計: 約53req
+
+on:
+  schedule:
+    - cron: '30 21 1 * *'   # 毎月1日 06:30 JST
+  workflow_dispatch:
+    inputs:
+      target_month:
+        description: 'YYYYMM（空白=当月）'
+        required: false
+
+env:
+  EDINET_API_KEY:       ${{ secrets.EDINET_API_KEY }}
+  R2_ACCOUNT_ID:        ${{ secrets.R2_ACCOUNT_ID }}
+  R2_ACCESS_KEY_ID:     ${{ secrets.R2_ACCESS_KEY_ID }}
+  R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+  R2_BUCKET_NAME:       ${{ secrets.EDINET_R2_BUCKET_NAME }}
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+
+      - name: Update companies master（差分検出付き）
+        working-directory: src
+        run: python fetch_companies_master.py
+
+      - name: Fetch rankings（19指標）
+        working-directory: src
+        run: python fetch_rankings.py
+
+      - name: Fetch industries detail（33slug）
+        working-directory: src
+        run: python fetch_industries_detail.py

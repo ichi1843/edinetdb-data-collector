@@ -1,0 +1,117 @@
+name: Monthly Bulk (ratios / analysis / industries)
+
+# SPLIT=8 設計: ratios(~480req) + analysis(~480req) を同日並列 → 合計~960req/日
+# Pro上限 1,000req/日 の範囲内
+#
+# 毎月2〜9日に split 0〜7 を1日ずつ実行
+# 2日: split 0 + industries（1req）
+# 3〜9日: split 1〜7
+
+on:
+  schedule:
+    - cron: '0 21 2 * *'   # 毎月2日 06:00 JST
+    - cron: '0 21 3 * *'   # 毎月3日
+    - cron: '0 21 4 * *'   # 毎月4日
+    - cron: '0 21 5 * *'   # 毎月5日
+    - cron: '0 21 6 * *'   # 毎月6日
+    - cron: '0 21 7 * *'   # 毎月7日
+    - cron: '0 21 8 * *'   # 毎月8日
+    - cron: '0 21 9 * *'   # 毎月9日 06:00 JST
+  workflow_dispatch:
+    inputs:
+      split_index:
+        description: '0-7'
+        required: true
+        default: '0'
+      target_month:
+        description: 'YYYYMM（空白=当月）'
+        required: false
+      run_industries:
+        description: 'true/false'
+        required: false
+        default: 'false'
+
+env:
+  EDINET_API_KEY:       ${{ secrets.EDINET_API_KEY }}
+  R2_ACCOUNT_ID:        ${{ secrets.R2_ACCOUNT_ID }}
+  R2_ACCESS_KEY_ID:     ${{ secrets.R2_ACCESS_KEY_ID }}
+  R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+  R2_BUCKET_NAME:       ${{ secrets.EDINET_R2_BUCKET_NAME }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      split_index:    ${{ steps.calc.outputs.split_index }}
+      target_month:   ${{ steps.calc.outputs.target_month }}
+      run_industries: ${{ steps.calc.outputs.run_industries }}
+    steps:
+      - id: calc
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "split_index=${{ github.event.inputs.split_index }}"       >> $GITHUB_OUTPUT
+            echo "run_industries=${{ github.event.inputs.run_industries }}"  >> $GITHUB_OUTPUT
+          else
+            DAY=$(TZ=Asia/Tokyo date +%-d)
+            SPLIT=$(( DAY - 2 ))
+            echo "split_index=${SPLIT}" >> $GITHUB_OUTPUT
+            if [ "$SPLIT" = "0" ]; then
+              echo "run_industries=true" >> $GITHUB_OUTPUT
+            else
+              echo "run_industries=false" >> $GITHUB_OUTPUT
+            fi
+          fi
+          if [ -n "${{ github.event.inputs.target_month }}" ]; then
+            echo "target_month=${{ github.event.inputs.target_month }}" >> $GITHUB_OUTPUT
+          else
+            echo "target_month=$(TZ=Asia/Tokyo date +%Y%m)" >> $GITHUB_OUTPUT
+          fi
+
+  ratios:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Fetch ratios (split ${{ needs.prepare.outputs.split_index }})
+        working-directory: src
+        run: |
+          python fetch_ratios_bulk.py \
+            --split-index ${{ needs.prepare.outputs.split_index }} \
+            --target-month ${{ needs.prepare.outputs.target_month }}
+
+  analysis:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Fetch analysis (split ${{ needs.prepare.outputs.split_index }})
+        working-directory: src
+        run: |
+          python fetch_analysis_bulk.py \
+            --split-index ${{ needs.prepare.outputs.split_index }} \
+            --target-month ${{ needs.prepare.outputs.target_month }}
+
+  industries:
+    needs: prepare
+    if: needs.prepare.outputs.run_industries == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Fetch industries
+        working-directory: src
+        run: python fetch_industries.py

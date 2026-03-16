@@ -1,0 +1,82 @@
+name: Monthly Financials Update
+
+# 毎月10〜13日に実行（monthly_bulk の2〜9日と重ならないよう設定）
+# 差分追加なので初回以降は req消費が少ない
+#
+# 10日: split 0
+# 11日: split 1
+# 12日: split 2
+# 13日: split 3
+
+on:
+  schedule:
+    - cron: '0 20 10 * *'   # 毎月10日 05:00 JST → split 0
+    - cron: '0 20 11 * *'   # 毎月11日 05:00 JST → split 1
+    - cron: '0 20 12 * *'   # 毎月12日 05:00 JST → split 2
+    - cron: '0 20 13 * *'   # 毎月13日 05:00 JST → split 3
+  workflow_dispatch:
+    inputs:
+      split_index:
+        description: '0-3'
+        required: true
+        default: '0'
+      target_month:
+        description: 'YYYYMM（空白=当月）'
+        required: false
+      force:
+        description: '既存年度も再取得する（true/false）'
+        required: false
+        default: 'false'
+
+env:
+  EDINET_API_KEY:       ${{ secrets.EDINET_API_KEY }}
+  R2_ACCOUNT_ID:        ${{ secrets.R2_ACCOUNT_ID }}
+  R2_ACCESS_KEY_ID:     ${{ secrets.R2_ACCESS_KEY_ID }}
+  R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+  R2_BUCKET_NAME:       ${{ secrets.EDINET_R2_BUCKET_NAME }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      split_index:  ${{ steps.calc.outputs.split_index }}
+      target_month: ${{ steps.calc.outputs.target_month }}
+      force_flag:   ${{ steps.calc.outputs.force_flag }}
+    steps:
+      - id: calc
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "split_index=${{ github.event.inputs.split_index }}" >> $GITHUB_OUTPUT
+            if [ "${{ github.event.inputs.force }}" = "true" ]; then
+              echo "force_flag=--force" >> $GITHUB_OUTPUT
+            else
+              echo "force_flag=" >> $GITHUB_OUTPUT
+            fi
+          else
+            DAY=$(TZ=Asia/Tokyo date +%-d)
+            echo "split_index=$(( DAY - 10 ))" >> $GITHUB_OUTPUT
+            echo "force_flag=" >> $GITHUB_OUTPUT
+          fi
+          if [ -n "${{ github.event.inputs.target_month }}" ]; then
+            echo "target_month=${{ github.event.inputs.target_month }}" >> $GITHUB_OUTPUT
+          else
+            echo "target_month=$(TZ=Asia/Tokyo date +%Y%m)" >> $GITHUB_OUTPUT
+          fi
+
+  fetch:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Fetch financials update (split ${{ needs.prepare.outputs.split_index }})
+        working-directory: src
+        run: |
+          python fetch_financials_update.py \
+            --split-index ${{ needs.prepare.outputs.split_index }} \
+            --target-month ${{ needs.prepare.outputs.target_month }} \
+            ${{ needs.prepare.outputs.force_flag }}

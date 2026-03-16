@@ -1,0 +1,65 @@
+name: Weekly Earnings
+
+on:
+  schedule:
+    - cron: '0 21 * * 0'   # 毎週日曜 06:00 JST（split 0）
+    - cron: '0 21 * * 1'   # 毎週月曜 06:00 JST（split 1）
+    - cron: '0 21 * * 2'   # 毎週火曜 06:00 JST（split 2）
+    - cron: '0 21 * * 3'   # 毎週水曜 06:00 JST（split 3）
+  workflow_dispatch:
+    inputs:
+      split_index:
+        description: '0-3'
+        required: true
+        default: '0'
+      target_month:
+        description: 'YYYYMM（空白=当月）'
+        required: false
+
+# earningsは直近30日分しか返らないため週次取得
+# → target_month は「取得実行月」のスナップショットとして保存
+
+env:
+  EDINET_API_KEY:       ${{ secrets.EDINET_API_KEY }}
+  R2_ACCOUNT_ID:        ${{ secrets.R2_ACCOUNT_ID }}
+  R2_ACCESS_KEY_ID:     ${{ secrets.R2_ACCESS_KEY_ID }}
+  R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+  R2_BUCKET_NAME:       ${{ secrets.EDINET_R2_BUCKET_NAME }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      split_index:  ${{ steps.calc.outputs.split_index }}
+      target_month: ${{ steps.calc.outputs.target_month }}
+    steps:
+      - id: calc
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "split_index=${{ github.event.inputs.split_index }}" >> $GITHUB_OUTPUT
+          else
+            # 曜日(0=日,1=月,...) → split_index
+            DOW=$(TZ=Asia/Tokyo date +%w)
+            echo "split_index=${DOW}" >> $GITHUB_OUTPUT
+          fi
+          if [ -n "${{ github.event.inputs.target_month }}" ]; then
+            echo "target_month=${{ github.event.inputs.target_month }}" >> $GITHUB_OUTPUT
+          else
+            echo "target_month=$(TZ=Asia/Tokyo date +%Y%m)" >> $GITHUB_OUTPUT
+          fi
+
+  fetch:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Fetch earnings (split ${{ needs.prepare.outputs.split_index }})
+        working-directory: src
+        run: python fetch_earnings_bulk.py
+             --split-index ${{ needs.prepare.outputs.split_index }}
+             --target-month ${{ needs.prepare.outputs.target_month }}
