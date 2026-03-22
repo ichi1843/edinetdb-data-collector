@@ -15,6 +15,7 @@ R2上の古いデータを自動削除する。
   - rankings/{YYYYMM}/        同上
   - industries/               3ヶ月より古いファイル
   - earnings/{YYYYMM}/        同上
+  - text_blocks/{YYYY}/       5年より古い年
   - meta/                     6ヶ月より古いstatusファイル（ログ代わりに少し残す）
 """
 
@@ -38,7 +39,6 @@ MONTHLY_PREFIXES = ["ratios", "analysis", "rankings", "earnings", "industries_de
 def get_cutoff_month(months_ago: int) -> str:
     """N ヶ月前の YYYYMM を返す"""
     now = now_jst()
-    # 月を引く（年をまたぐ場合も対応）
     year  = now.year
     month = now.month - months_ago
     while month <= 0:
@@ -92,15 +92,12 @@ def cleanup_monthly_data(s3, dry_run: bool) -> dict:
 
     for prefix in MONTHLY_PREFIXES:
         to_delete = []
-        # そのプレフィックス配下の月ディレクトリを列挙
         all_keys = list_keys_under_prefix(s3, f"{prefix}/")
         for key in all_keys:
-            # キーの形式: ratios/202501/ratios_202501.parquet
             parts = key.split("/")
             if len(parts) < 2:
                 continue
-            month_dir = parts[1]  # "202501" など
-            # YYYYMM 形式かチェック
+            month_dir = parts[1]
             if len(month_dir) == 6 and month_dir.isdigit():
                 if month_dir < cutoff:
                     to_delete.append(key)
@@ -124,7 +121,6 @@ def cleanup_industries(s3, dry_run: bool) -> dict:
     to_delete = []
 
     for key in all_keys:
-        # industries/industries_202501.parquet
         filename = key.split("/")[-1]
         if filename.startswith("industries_") and filename.endswith(".parquet"):
             month = filename.replace("industries_", "").replace(".parquet", "")
@@ -135,6 +131,30 @@ def cleanup_industries(s3, dry_run: bool) -> dict:
         log.info(f"industries/: {len(to_delete)} files to delete")
         deleted = delete_keys(s3, to_delete, dry_run)
     else:
+        log.info("industries/: nothing to delete")
+        deleted = 0
+
+    return {"deleted": deleted}
+
+
+def cleanup_text_blocks(s3, dry_run: bool, retain_years: int = 5) -> dict:
+    """text_blocks/ の5年超えファイルを削除"""
+    cutoff_year = str(now_jst().year - retain_years)
+    all_keys = list_keys_under_prefix(s3, "text_blocks/")
+    to_delete = []
+
+    for key in all_keys:
+        parts = key.split("/")
+        if len(parts) >= 2:
+            year_dir = parts[1]
+            if len(year_dir) == 4 and year_dir.isdigit() and year_dir < cutoff_year:
+                to_delete.append(key)
+
+    if to_delete:
+        log.info(f"text_blocks/: {len(to_delete)} files to delete (< {cutoff_year})")
+        deleted = delete_keys(s3, to_delete, dry_run)
+    else:
+        log.info("text_blocks/: nothing to delete")
         deleted = 0
 
     return {"deleted": deleted}
@@ -142,7 +162,7 @@ def cleanup_industries(s3, dry_run: bool) -> dict:
 
 def cleanup_meta(s3, dry_run: bool) -> dict:
     """meta/ の古いステータスファイルを削除（少し長めに6ヶ月保持）"""
-    cutoff_date = (now_jst().replace(day=1) - 
+    cutoff_date = (now_jst().replace(day=1) -
                    __import__("datetime").timedelta(days=META_RETENTION_MONTHS * 30)
                    ).strftime("%Y%m")
     all_keys = list_keys_under_prefix(s3, "meta/")
@@ -150,7 +170,6 @@ def cleanup_meta(s3, dry_run: bool) -> dict:
 
     for key in all_keys:
         filename = key.split("/")[-1]
-        # ファイル名に YYYYMM or YYYYMMDD が含まれるものを対象
         for part in filename.replace(".json", "").split("_"):
             if len(part) >= 6 and part[:6].isdigit():
                 month = part[:6]
@@ -162,6 +181,7 @@ def cleanup_meta(s3, dry_run: bool) -> dict:
         log.info(f"meta/: {len(to_delete)} files to delete")
         deleted = delete_keys(s3, to_delete, dry_run)
     else:
+        log.info("meta/: nothing to delete")
         deleted = 0
 
     return {"deleted": deleted}
@@ -176,23 +196,23 @@ def main():
                         help="削除せずに対象ファイルをログ出力のみ")
     args = parser.parse_args()
 
-    start    = now_jst()
-    today    = start.strftime("%Y%m%d")
-    dry_run  = args.dry_run
+    start   = now_jst()
+    today   = start.strftime("%Y%m%d")
+    dry_run = args.dry_run
 
     log.info(f"=== cleanup_old_data start: {today} dry_run={dry_run} ===")
 
     s3 = get_r2_client()
 
     try:
-        monthly_result    = cleanup_monthly_data(s3, dry_run)
-        industries_result = cleanup_industries(s3, dry_run)
-
+        monthly_result     = cleanup_monthly_data(s3, dry_run)
+        industries_result  = cleanup_industries(s3, dry_run)
         text_blocks_result = cleanup_text_blocks(s3, dry_run)
-        meta_result       = cleanup_meta(s3, dry_run)
+        meta_result        = cleanup_meta(s3, dry_run)
 
         total = (monthly_result["total_deleted"] +
                  industries_result["deleted"] +
+                 text_blocks_result["deleted"] +
                  meta_result["deleted"])
 
         log.info(f"=== cleanup complete: {total} files {'would be ' if dry_run else ''}deleted ===")
@@ -206,6 +226,7 @@ def main():
             "cutoff_month": get_cutoff_month(RETENTION_MONTHS),
             "monthly": monthly_result,
             "industries": industries_result,
+            "text_blocks": text_blocks_result,
             "meta": meta_result,
         }, s3, f"meta/cleanup_{today}.json")
 
@@ -218,23 +239,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-def cleanup_text_blocks(s3, dry_run: bool, retain_years: int = 5) -> dict:
-    """text_blocks/ の5年超えファイルを削除"""
-    import datetime
-    cutoff_year = str(now_jst().year - retain_years)
-    all_keys = list_keys_under_prefix(s3, "text_blocks/")
-    to_delete = []
-    for key in all_keys:
-        parts = key.split("/")
-        if len(parts) >= 2:
-            year_dir = parts[1]
-            if len(year_dir) == 4 and year_dir.isdigit() and year_dir < cutoff_year:
-                to_delete.append(key)
-    if to_delete:
-        log.info(f"text_blocks/: {len(to_delete)} files to delete (< {cutoff_year})")
-        deleted = delete_keys(s3, to_delete, dry_run)
-    else:
-        deleted = 0
-    return {"deleted": deleted}
