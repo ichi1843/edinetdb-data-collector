@@ -1,11 +1,15 @@
 name: Weekly Earnings
 
 on:
-  schedule:
-    - cron: '0 21 * * 0'   # 毎週日曜 06:00 JST（split 0）
-    - cron: '0 21 * * 1'   # 毎週月曜 06:00 JST（split 1）
-    - cron: '0 21 * * 2'   # 毎週火曜 06:00 JST（split 2）
-    - cron: '0 21 * * 3'   # 毎週水曜 06:00 JST（split 3）
+  # 2026-04-29 停止: earnings データが現状どこにも活用されておらず、
+  # 毎週4日間×約960 req/日 = 月3,840 req を消費していたため一時停止。
+  # 再開する場合は schedule セクションのコメントアウトを外してpushすること。
+  #
+  # schedule:
+  #   - cron: '0 21 * * 0'   # 毎週日曜 06:00 JST（split 0）
+  #   - cron: '0 21 * * 1'   # 毎週月曜 06:00 JST（split 1）
+  #   - cron: '0 21 * * 2'   # 毎週火曜 06:00 JST（split 2）
+  #   - cron: '0 21 * * 3'   # 毎週水曜 06:00 JST（split 3）
   workflow_dispatch:
     inputs:
       split_index:
